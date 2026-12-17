@@ -1,0 +1,282 @@
+
+8. ЧАСЫ НА ПЕРЕДНЕЙ ПАНЕЛИ (LED-дисплей FD628) — КАК ВКЛЮЧИТЬ
+-------------------------------------------------------------
+  Симптом: после установки Armbian экранчик не горит, хотя в Android часы работали.
+
+  Причина (двойная):
+  а) в dtb образа уже есть узел spi-gpio + display@0 (fd628/tm1628) на пинах
+     GPIO 64/63 и GPIOAO 10, но ДРАЙВЕРА fd628 в ядре нет — узел бесполезен,
+     а spi-gpio при этом ЗАНИМАЕТ пины и не даёт их модулю openvfd;
+  б) модуль openvfd — платформенный: ему нужен узел compatible="open,vfd"
+     в device tree, иначе /dev/openvfd не создаётся.
+
+  Решение (сделано):
+  1) Взять /boot/dtb/amlogic/meson-g12a-x96-max.dtb, декомпилировать:
+         dtc -I dtb -O dts -o x96.dts /boot/dtb/amlogic/meson-g12a-x96-max.dtb
+  2) Отключить spi-gpio: в узле spi-gpio добавить
+         status = "disabled";
+  3) Добавить узел в корень dtb (после свойств корня, до подузлов!):
+         openvfd {
+             compatible = "open,vfd";
+             status = "okay";
+             openvfd_gpio_clk = <0x15 0x40 0x00>;   /* &gpio 64  */
+             openvfd_gpio_dat = <0x15 0x3f 0x00>;   /* &gpio 63  */
+             openvfd_gpio_stb = <0x4c 0x0a 0x00>;   /* &gpio_ao 10 */
+             openvfd_chars = <0x04 0x00 0x01 0x02 0x03>;
+             openvfd_dot_bits = <0x00 0x01 0x02 0x03 0x04 0x05 0x06>;
+             openvfd_display_type = <0x02 0x00 0x01 0x02>;   /* 0x02 = контроллер TM1618! */
+         };
+     (0x15 = phandle &gpio, 0x4c = phandle &gpio_ao — брать из своего dts!)
+
+     ВАЖНО: последний байт display_type — КОНТРОЛЛЕР:
+        0x00 = FD628, 0x01 = FD620, 0x02 = TM1618, 0x04 = HBS658.
+     Для панели X96 Max правильный — **TM1618 (0x02)**. С FD628 (0x00)
+    цифры выводятся «кашей» (неверная карта сегментов).
+  4) Собрать и положить:
+         dtc -I dts -O dtb -o /boot/dtb/amlogic/meson-g12a-x96-max-vfd.dtb x96-vfd.dts
+  5) В /boot/uEnv.txt заменить строку FDT на новый dtb:
+         FDT=/dtb/amlogic/meson-g12a-x96-max-vfd.dtb
+  6) Включить автозапуск в /etc/custom_service/start_service.sh:
+         openvfd_enable="yes"
+         openvfd_boxid="11"      # 11 = X96 Max
+         openvfd_restart="yes"
+  7) Перезагрузить. Проверка:
+         pgrep -a vfdservice
+         cat /sys/class/leds/openvfd/brightness      # должно быть 7
+         ls -l /dev/openvfd
+
+  ВАЖНО: устройство называется /dev/openvfd (не /dev/vfd) — это нормально.
+
+  Если время на экранчике неверное — проверить часовой пояс:
+         timedatectl set-timezone Europe/Minsk
+         timedatectl set-ntp true
+  (образ по умолчанию приезжает с Asia/Shanghai +08 — отсюда «неверное время»).
+
+  Если после обновления ядра/образа dtb заменят — повторить шаги 1-5
+  (резервные копии: /root/meson-g12a-x96-max.dtb.backup, /root/uEnv.txt.backup).
+
+  ИКОНКИ (APPS/USB/SETUP/CARD/HD/CVBS) включаются скриптом armbian-openvfd
+  при старте — он пишет каждый пункт из functions в /sys/class/leds/openvfd/led_on.
+  Чтобы их выключить: в /usr/share/openvfd/conf/x96max.conf поставить
+      functions=''
+  (или вручную: echo usb > /sys/class/leds/openvfd/led_off и т.д.)
+
+  Проверка сегментов: vfdservice -t (перебирает все сегменты),
+  вернуть часы: killall vfdservice; vfdservice & (или armbian-openvfd 11).
+
+
+  ИТОГОВЫЙ СТАТУС ЧАСОВ (2026-12-09):
+  Часы включены (openvfd_enable="yes", boxid 11, controller TM1618 = 0x02,
+  icons выключены: functions=''), время берут из системы (NTP, Europe/Minsk).
+  ЧЕСТНО: карта сегментов этой панели не совпадает с таблицей openvfd полностью —
+  часть цифр (4,5,6,7) выводится с лишними/недостающими сегментами.
+  Перепробованы FD628 (0x00), TM1618 (0x02), тип 4D_7S_COL (0x05),
+  display_type 0x01/0x02 — лучшее из возможного выбран TM1618 + 0x02.
+  Полностью исправить можно только своим драйвером с правильной таблицей
+  сегментов (или вернув Android). Выключить панель: armbian-openvfd 0
+  и openvfd_enable="no" в /etc/custom_service/start_service.sh.
+
+
+9. ОБНОВЛЕНИЕ ДО DEBIAN 13 (TRIXIE) — СДЕЛАНО 2026-12-09
+--------------------------------------------------------
+  Итог: система теперь Debian 13.8 (trixie), ядро 6.18.66-ophub, eMMC,
+        часы/сеть/часовой пояс/пароль восстановлены после переустановки.
+
+  Как делали (путь надёжнее in-place apt-апгрейда на Armbian):
+  1) Скачать образ под наш SoC (НЕ generic!):
+       Armbian_26.11.0_amlogic_s905x2_trixie_6.18.66_server_2026.12.01.img.gz
+       (в релизах ophub есть также bookworm / noble / resolute)
+  2) decompress -> записать на SD -> ПРОВЕРИТЬ ПОЛНЫЙ sha256 (не только первые 64 МБ!)
+  3) Дописать на SD-систему статический адрес (без монитора):
+       /etc/NetworkManager/dispatcher.d/50-static-ip
+       #!/bin/sh
+       if [ "$1" = "eth0" ] && [ "$2" = "up" ]; then
+           /usr/sbin/ip addr add 192.168.1.193/24 dev eth0 2>/dev/null || true
+       fi
+  4) Карту в слот CARD, питание от зарядки, передёрг — BootROM грузит SD
+     (SD/USB имеют приоритет над eMMC). Вход: root / 1234 (дефолт образа).
+  5) ВНИМАНИЕ: у свежей системы новый SSH-ключ — удалить старый:
+       ssh-keygen -f ~/.ssh/known_hosts -R 192.168.1.193
+  6) Установка в eMMC (обязательно с -m yes!):
+       printf "301\n1\n" | armbian-install -m yes
+     В логе должно быть: "01. Write Mainline bootloader: [ x96max-u-boot.bin.sd.bin ]"
+  7) poweroff, вынуть SD, включить — грузится с eMMC.
+  8) После переустановки ПОВТОРИТЬ правки:
+       - dtb с узлом openvfd (раздел 8): phandle могут отличаться!
+         В trixie оказались те же: &gpio = 0x15, &gpio_ao = 0x4c.
+       - /boot/uEnv.txt -> FDT=/dtb/amlogic/meson-g12a-x96-max-vfd.dtb
+       - /usr/share/openvfd/conf/x96max.conf: functions='' и
+         vfd_display_type='0x02,0x00,0x01,0x02' (TM1618)
+       - /etc/custom_service/start_service.sh: openvfd_enable="yes",
+         openvfd_boxid="11", openvfd_restart="yes"
+       - timedatectl set-timezone Europe/Minsk; timedatectl set-ntp true
+       - пароль root: echo 'root:1234567q' | chpasswd
+
+  Версии стека в trixie (для LAMP):
+       apache2        2.4.71-1~deb13u1
+       mariadb-server 11.8.9
+       php8.4-cli     8.4.28   (ветка 8.4 — единственная нативная в trixie)
+
+  Почему не in-place: на Armbian апгрейд bookworm->trixie тянет за собой
+  несоответствие скриптов armbian-* и репозитория apt.armbian.com; при поломке
+  всё равно нужна SD. Свежая установка тем же путём — предсказуемее.
+
+================================================================
+ X96 MAX 4/32 (Amlogic S905X2) — ИТОГИ И КАК ПОВТОРИТЬ
+ Linux (Armbian) на eMMC.  Дата: 2026-12-09
+================================================================
+
+1. ИТОГОВОЕ СОСТОЯНИЕ
+---------------------
+  Устройство : X96 Max, SoC Amlogic S905X2 (meson-g12a), 4 ГБ RAM, 32 ГБ eMMC
+  Система    : Armbian (Debian 12 bookworm), ядро Linux 6.18.66-ophub, aarch64
+  Загрузка   : с eMMC (mmcblk2), карта/монитор/клавиатура не нужны
+  Корень     : /dev/mmcblk2p2, 28 ГБ, занято ~2 ГБ
+  Сеть       : eth0, DHCP 192.167.1.165 + постоянный 192.168.1.193
+  Доступ     : ssh root@192.168.1.193  (ключ + пароль)
+  Температура: ~40-42 C в простое
+  Обновления : apt update && apt upgrade выполнены
+
+  ВАЖНО: DC-гнездо питания НЕ работает (типовая болячка X96 Max).
+  Питание — только через USB: зарядка 5В/2А в СИНИЙ порт USB3.
+  Ремонт гнезда (пайка) — 10-15 минут у мастера, после него жить станет проще.
+
+
+2. ЧТО БЫЛО СЛОМАНО (диагноз)
+-----------------------------
+  Симптомы: чёрный экран, диод горит, изредка определяется как USB
+            устройство Amlogic 1b8e:c003.
+
+  Выяснено по шагам:
+  а) DC-гнездо не подаёт питание: диод загорается только от USB-кабеля.
+     Питания от USB-порта ноутбука (0.5-0.9 А) не хватает на загрузку —
+     отсюда «чёрный экран» и обрывы USB (error -71).
+  б) eMMC (32 ГБ) ЖИВА: проверяли запись/чтение — данные совпадали байт в байт.
+  в) Был убит загрузчик в eMMC (следствие неудачных прошивок), поэтому
+     BootROM уходил в режим прошивки вместо загрузки системы.
+
+
+3. ПОЛНАЯ ПОСЛЕДОВАТЕЛЬНОСТЬ ВОССТАНОВЛЕНИЯ
+-------------------------------------------
+Шаг 1. Восстановить стоковый Android через Windows
+  - Нужен Windows-ПК, установленный Microsoft Visual C++ 2010 x86
+    (без него USB Burning Tool не запускается: «не обнаружена mfc100.dll»).
+  - Amlogic USB Burning Tool v2.2.4 (НЕ v3.2.0 — она битая, нет меню File).
+  - File -> Import image -> aml_upgrade_package.img (стоковая прошивка X96 Max S905X2).
+  - Галочки: Erase flash, Erase bootloader, Reset after burn.
+  - Start -> подключить бокс кабелем в СИНИЙ порт USB3 (через хаб с питанием).
+  - Итог: бокс оживает с Android 9. Это доказывает, что eMMC и SoC целы.
+
+Шаг 2. Загрузить Armbian с SD-карты
+  - Записать образ Armbian для s905x2 на SD (16 ГБ):
+      dd if=Armbian_..._s905x2_....img of=/dev/sdX bs=4M conv=fsync
+    (проверять полный хеш после записи!)
+  - Вставить карту в слот CARD, питание от зарядки (USB к ПК НЕ подключать).
+  - Если не грузится — нужно записать рабочий загрузчик в eMMC
+    (см. «Шаг 2а»). Мы делали это через pyamlboot из Linux:
+      - бокс в режиме прошивки (USB к ПК + передёрг питания);
+      - запись u-boot-x96max.bin в раздел bootloader (media-путь протокола);
+      - после этого бокс грузит Armbian с SD.
+
+Шаг 2а. Запись загрузчика в eMMC из Linux (pyamlboot)
+  python3 -m venv venv && venv/bin/pip install pyusb
+  git clone https://github.com/superna9999/pyamlboot
+  # в pyamlboot: media-запись файла в раздел bootloader
+  # (download store bootloader normal <size> + writeMedia + get_status)
+  # файл: u-boot-x96max.bin (748175 байт, лежит в /boot образа Armbian)
+
+Шаг 3. Установка Armbian в eMMC (ГЛАВНЫЙ ШАГ)
+  С загруженной с SD системы, из консоли или по SSH:
+      armbian-install -m yes
+  - Модель: ввести 301 (X96-Max-4GB, dtb meson-g12a-x96-max.dtb)
+  - Файловая система: 1 (ext4)
+  - Ключ -m yes ОБЯЗАТЕЛЕН! (см. раздел 4 «грабли»).
+  - В логе должно быть:
+      [INFO] 01. Write Mainline bootloader: [ x96max-u-boot.bin.sd.bin ]
+  - Дождаться: [ SUCCESS ] Installation completed successfully.
+
+Шаг 4. Проверка
+  - poweroff, вынуть SD, включить от зарядки.
+  - Должна загрузиться система с eMMC (проверить: lsblk показывает mmcblk2
+    как / и /boot, карты mmcblk1 нет).
+  - reboot — должен возвращать систему (проверено).
+
+
+4. ГЛАВНЫЕ ГРАБЛИ (на них потеряно много времени)
+-------------------------------------------------
+(!) armbian-install БЕЗ -m yes записывает в eMMC НЕ ТОТ загрузчик:
+    в скрипте (строки 440-452) при auto_mainline_uboot="no" и пустом
+    BOOTLOADER_IMG он делает:
+        dd if=MYBOX_UBOOT of=eMMC ... count=8191
+    то есть возвращает в eMMC РЕЗЕРВНУЮ КОПИЮ старого (сломанного)
+    загрузчика, снятую в начале установки. Результат — чёрный экран.
+    С -m yes пишется x96max-u-boot.bin.sd.bin (mainline) — и всё работает.
+
+(!) Модель в меню: X96-Max-4GB = ID 301 (dtb meson-g12a-x96-max.dtb).
+    Не выбирать «Other» и не путать с X96-Max-2GB (302) или X96-Max+ (s905x3).
+
+(!) Аппаратные boot-разделы eMMC (mmcblk2boot0/boot1) защищены от записи
+    (force_ro=1). Если писать через dd — сначала:
+        echo 0 > /sys/block/mmcblk2boot0/force_ro
+    Но для этого бокса рабочий загрузчик живёт в ОБЫЧНОЙ области
+    (сектор 0 + сектор 1..), boot0 трогать не обязательно.
+
+(!) НЕ оставлять на системе никаких самодельных скриптов, которые пишут
+    в eMMC при загрузке (у нас такой сервис перезаписывал загрузчик
+    на каждом старте и «убивал» систему после перезагрузки). Проверить:
+        ls /etc/systemd/system/multi-user.target.wants/
+        grep -r "mmcblk2" /usr/local/bin /etc/systemd/system 2>/dev/null
+
+(!) Чтобы бокс вошёл в режим прошивки: подключить USB к ПК и передёрнуть
+    питание. Если вставлена SD — BootROM сначала грузит её, и режима
+    прошивки не будет (карту вынуть).
+
+(!) reboot на этой плате работает; poweroff — выключает. Но после
+    «жёсткого» выдёргивания питания система может не подняться, пока не
+    передёрнешь питание ещё раз (не пугаться).
+
+
+5. ТЕКУЩАЯ КОНФИГУРАЦИЯ (что настроено)
+---------------------------------------
+  - Постоянный IP 192.168.1.193 добавлен NetworkManager-dispatcher-скриптом:
+        /etc/NetworkManager/dispatcher.d/50-static-ip
+    (основной адрес остаётся по DHCP, дополнительный добавляется при поднятии eth0)
+  - SSH: установлен публичный ключ администратора в /root/.ssh/authorized_keys
+  - Пароль root: сменить! (в процессе фигурировал временный)
+  - Обновления: apt update && apt upgrade (без ошибок)
+
+  Файл 50-static-ip:
+      #!/bin/sh
+      if [ "$1" = "eth0" ] && [ "$2" = "up" ]; then
+          /usr/sbin/ip addr add 192.168.1.193/24 dev eth0 2>/dev/null || true
+      fi
+
+
+6. АВАРИЙНОЕ ВОССТАНОВЛЕНИЕ
+---------------------------
+  A. Есть SD-карта с Armbian (сохранить!): вставить в CARD, питание от
+     зарядки — система поднимется с карты. Из неё можно починить eMMC.
+  B. Нет SD: режим прошивки (USB к ПК + передёрг питания) + Windows
+     USB Burning Tool + стоковая прошивка (см. Шаг 1). Затем заново
+     Шаги 2-3.
+  C. Совсем крайний случай: замыкание контактов eMMC на плате
+     (см. документацию ophub, раздел 12.3.2) — возврат к Android.
+
+  Полезные команды с ноутбука:
+     ssh root@192.168.1.193
+     ping 192.168.1.193
+     # если адрес пропал — посмотреть на роутере или подключить монитор
+
+  Если SSH не отвечает, а диод горит: проверить питание (зарядка 2А),
+  затем передёрнуть питание. Если и это не помогло — вставить SD.
+
+
+7. ЧТО МОЖНО ДОДЕЛАТЬ
+---------------------
+  - Заменить DC-гнездо питания (пайка) — уйти от USB-питания.
+  - Поставить нужные сервисы: Docker, Samba, qBittorrent, Jellyfin и т.п.
+  - Настроить Wi-Fi (wlan0) как резервный канал.
+  - Настроить бэкапы (armbian-ddbr / rsync на NAS).
+  - Сменить пароль root и при желании отключить парольный вход по SSH.
+
+================================================================
