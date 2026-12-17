@@ -316,15 +316,28 @@ ssh root@<IP> "gzip -dc /root/emmc.img.gz | dd of=/dev/mmcblk2 bs=4M conv=fsync"
 
 ## Релизы (образы и прошивки)
 
-В разделе **Releases** выложены:
+Тег **`v1.0`**: <https://github.com/f1devbin/x96-max-armbian-server/releases/tag/v1.0>
 
-- `x96max-emmc-2026-12-14.img.gz` — полный бэкап eMMC (1,2 ГБ, gzip;
-  развёртывается в 31,27 ГБ). Содержит Armbian/Debian 13.8, все настройки, dtb для часов.
-- `aml_upgrade_package.img` — стоковая прошивка Android для X96 Max (1,6 ГБ),
-  для USB Burning Tool.
-- `armbian-s905x2.img.gz` — образ Armbian для записи на SD (842 МБ).
+Большие файлы разбиты на части по 400 МБ (так надёжнее через нестабильный канал).
 
-Контрольные суммы — рядом с файлами (`.sha256`).
+| Что | Файлы | Размер | sha256 |
+|---|---|---|---|
+| Полный бэкап eMMC (Debian 13.8 + все настройки) | `x96max-emmc-2026-12-14.img.gz.part00` … `.part02` | 1,2 ГБ | `ad0df3a2f524042ba5fd6b12da4b3068a6cf9982275c6f42ccf63fc8e4d820d7` |
+| Стоковая прошивка Android (USB Burning Tool) | `aml_upgrade_package.img.part00` … `.part03` | 1,6 ГБ | см. `aml_upgrade_package.img.sha256` |
+| Образ Armbian для записи на SD | `armbian-s905x2.img.gz.part00` … `.part02` | 842 МБ | — |
+
+Склеить и проверить:
+
+```sh
+cat x96max-emmc-2026-12-14.img.gz.part* > x96max-emmc-2026-12-14.img.gz
+gzip -t x96max-emmc-2026-12-14.img.gz
+sha256sum x96max-emmc-2026-12-14.img.gz
+
+cat aml_upgrade_package.img.part* > aml_upgrade_package.img
+sha256sum aml_upgrade_package.img   # сверить с .sha256
+```
+
+Восстановление из бэкапа — см. [Бэкап и восстановление](#бэкап-и-восстановление).
 
 ---
 
